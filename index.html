@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Neon Roller: Infinite Run</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Rajdhani:wght@500;700&display=swap" rel="stylesheet">
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            margin: 0;
+            background-color: #050505;
+            color: white;
+            font-family: 'Rajdhani', sans-serif;
+            overflow: hidden;
+            user-select: none;
+        }
+
+        #container { position: relative; width: 100vw; height: 100vh; }
+        .input_video { display: none; }
+        .output_canvas { width: 100%; height: 100%; display: block; }
+
+        /* --- HUD --- */
+        #ui-layer {
+            position: absolute; top: 0; left: 0;
+            width: 100%; height: 100%;
+            pointer-events: none;
+            display: flex; flex-direction: column;
+            justify-content: center; align-items: center;
+            z-index: 10;
+        }
+
+        #msg-box {
+            background: rgba(10, 20, 30, 0.85);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 0, 85, 0.5);
+            border-top: 4px solid #ff0055;
+            border-bottom: 4px solid #ff0055;
+            border-radius: 8px;
+            padding: 40px 60px;
+            text-align: center;
+            max-width: 650px;
+            box-shadow: 0 0 50px rgba(255, 0, 85, 0.2);
+            transition: all 0.3s ease;
+        }
+
+        h1 { 
+            margin: 0 0 15px 0; 
+            color: #fff; 
+            font-family: 'Orbitron', sans-serif;
+            font-weight: 900;
+            font-size: 3rem; 
+            text-shadow: 0 0 20px #ff0055;
+            letter-spacing: 4px;
+        }
+        
+        p { font-size: 1.5rem; color: #dbeeff; margin-bottom: 20px; }
+        .highlight { color: #00f3ff; font-weight: 800; }
+        .danger { color: #ff0055; font-weight: 800; }
+        .score-big { font-size: 3rem; color: #00f3ff; font-family: 'Orbitron'; display: block; margin: 10px 0; }
+
+        /* In-Game HUD */
+        #hud-top {
+            position: absolute; top: 20px; left: 20px;
+            font-family: 'Orbitron', sans-serif;
+            font-size: 1.5rem; 
+            color: #00f3ff;
+            text-shadow: 0 0 10px rgba(0, 243, 255, 0.5);
+            background: rgba(0,0,0,0.6);
+            padding: 10px 20px;
+            border-radius: 4px;
+            border-left: 4px solid #00f3ff;
+        }
+
+        #stuck-warning {
+            position: absolute; top: 80px; left: 50%; transform: translateX(-50%);
+            width: 300px; height: 30px;
+            background: rgba(255, 0, 0, 0.2);
+            border: 1px solid red;
+            display: none;
+        }
+        #stuck-bar {
+            width: 0%; height: 100%; background: red;
+            transition: width 0.1s linear;
+        }
+        #stuck-text {
+            position: absolute; top: -25px; width: 100%; text-align: center;
+            color: red; font-weight: bold; font-family: 'Orbitron'; letter-spacing: 2px;
+        }
+
+        #loading {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: #020202; z-index: 999;
+            display: flex; justify-content: center; align-items: center;
+            flex-direction: column; color: #00f3ff;
+            font-family: 'Orbitron', sans-serif;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loading">
+        <h2>SYSTEM BOOT</h2>
+        <p>INITIALIZING CAMERA...</p>
+    </div>
+
+    <div id="container">
+        <video class="input_video"></video>
+        <canvas class="output_canvas"></canvas>
+
+        <div id="hud-top">SCORE: 0</div>
+        
+        <div id="stuck-warning">
+            <div id="stuck-text">INACTIVITY WARNING</div>
+            <div id="stuck-bar"></div>
+        </div>
+
+        <div id="ui-layer">
+            <div id="msg-box">
+                <h1 id="ui-title">NEON ROLLER</h1>
+                <p id="ui-desc">Loading...</p>
+                <div id="tutorial-bar" style="height: 5px; background: #333; width: 100%; margin-top:10px;">
+                    <div id="t-progress" style="height:100%; width:0%; background:#00f3ff"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- SETUP ---
+        const canvas = document.querySelector('.output_canvas');
+        const ctx = canvas.getContext('2d');
+        const uiBox = document.getElementById('msg-box');
+        const uiTitle = document.getElementById('ui-title');
+        const uiDesc = document.getElementById('ui-desc');
+        const hud = document.getElementById('hud-top');
+        const stuckBox = document.getElementById('stuck-warning');
+        const stuckBar = document.getElementById('stuck-bar');
+        const loading = document.getElementById('loading');
+        const tProgress = document.getElementById('t-progress');
+
+        // Physics Constants
+        const PHYSICS_SUBSTEPS = 8; 
+        const GRAVITY = 0.6; 
+        const FRICTION = 0.99; 
+        const BOUNCE_DAMPING = 0.5;
+        
+        // Game Constants
+        const SCROLL_SPEED_BASE = 2.5;
+        const STUCK_LIMIT_MS = 3000; // 3 seconds to explode
+
+        let width, height;
+        let gameState = 'LOADING'; 
+        let skeletonColor = 'red';
+
+        // State Variables
+        let cameraX = 0;
+        let score = 0;
+        let scrollSpeed = SCROLL_SPEED_BASE;
+        
+        // Inactivity Tracker
+        let stuckTimer = 0;
+
+        // Tutorial Logic
+        let tutorialStartTime = 0;
+        let tutorialPhase = 0; 
+
+        // Objects
+        let ball = { x: 0, y: 0, vx: 0, vy: 0, r: 16, active: false };
+        let lines = []; 
+        let currentLine = null; 
+
+        // Hand Input
+        let isPinching = false;
+        let gestureTimer = 0;
+
+        function resize() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // --- GAME FLOW ---
+        function initSystem() {
+            const hasPlayed = localStorage.getItem('neonRoller_InfRun_v1');
+            if (hasPlayed) {
+                setGameState('MENU');
+            } else {
+                setGameState('TUTORIAL_DRAW');
+            }
+        }
+
+        function setGameState(newState) {
+            gameState = newState;
+            uiBox.style.display = 'block';
+            uiBox.style.opacity = '1';
+            ball.active = false;
+            stuckBox.style.display = 'none';
+
+            if (newState === 'TUTORIAL_DRAW') {
+                uiTitle.innerText = "TRAINING";
+                uiDesc.innerHTML = "Pinch <span class='highlight'>Index & Thumb</span> to draw.<br>Draw for 10s.";
+                tutorialStartTime = Date.now();
+                tProgress.style.width = '0%';
+            } else if (newState === 'TUTORIAL_RESET') {
+                uiTitle.innerText = "TRAINING";
+                uiDesc.innerHTML = "Give <span class='highlight'>THUMBS UP</span> to confirm you are ready.";
+                tProgress.style.width = '0%';
+            } else if (newState === 'MENU') {
+                uiTitle.innerText = "NEON ROLLER";
+                uiDesc.innerHTML = "Infinite Run Mode.<br>Hold <span class='highlight'>THUMBS UP</span> to Launch.";
+                tProgress.style.width = '0%';
+            } else if (newState === 'PLAYING') {
+                uiBox.style.opacity = '0';
+                setTimeout(() => { if(gameState==='PLAYING') uiBox.style.display = 'none'; }, 400);
+                startGame();
+            } else if (newState === 'GAMEOVER') {
+                uiTitle.innerText = "CRASHED";
+                uiDesc.innerHTML = `<span class="score-big">${Math.floor(score)}m</span><br>Reset Required:<br>Give <span class='highlight'>THUMBS UP</span>`;
+            }
+        }
+
+        function startGame() {
+            ball = { x: 200, y: 200, vx: 5, vy: 0, r: 16, active: true };
+            lines = [];
+            cameraX = 0;
+            score = 0;
+            scrollSpeed = SCROLL_SPEED_BASE;
+            stuckTimer = 0;
+            currentLine = null;
+            
+            // Add a starting platform
+            lines.push({x1: 100, y1: 400, x2: 600, y2: 400});
+        }
+
+        // --- PHYSICS ENGINE ---
+        function updatePhysics() {
+            if (!ball.active) return;
+
+            // 1. Scroll Camera
+            scrollSpeed += 0.001; // Slowly get faster
+            cameraX += scrollSpeed;
+            score = (cameraX + ball.x) / 100;
+            hud.innerText = `DIST: ${Math.floor(score)}m`;
+
+            // 2. Check Stuck/Inactivity
+            // We consider "stuck" if velocity is low
+            const speed = Math.hypot(ball.vx, ball.vy);
+            if (speed < 1.0) {
+                stuckTimer += 16; // approx ms per frame
+                stuckBox.style.display = 'block';
+                stuckBar.style.width = (stuckTimer / STUCK_LIMIT_MS * 100) + '%';
+                
+                if (stuckTimer > STUCK_LIMIT_MS) {
+                    endGame("STAGNATION DETECTED");
+                    return;
+                }
+            } else {
+                stuckTimer = Math.max(0, stuckTimer - 50); // Cool down
+                if (stuckTimer <= 0) stuckBox.style.display = 'none';
+                else stuckBar.style.width = (stuckTimer / STUCK_LIMIT_MS * 100) + '%';
+            }
+
+            // 3. Sub-step Physics
+            const dt = 1.0 / PHYSICS_SUBSTEPS;
+            for (let step = 0; step < PHYSICS_SUBSTEPS; step++) {
+                ball.vy += GRAVITY * dt;
+                ball.vx *= Math.pow(FRICTION, dt);
+
+                ball.x += ball.vx * dt;
+                ball.y += ball.vy * dt;
+
+                // Collision
+                checkCollisions();
+
+                // Bounds Checks
+                // A. Floor
+                if (ball.y > height) {
+                    endGame("FELL OFF WORLD");
+                    return;
+                }
+                // B. Left Screen Edge (Camera passed ball)
+                // ball.x is relative to world. Screen Left is cameraX.
+                // Screen X = ball.x - cameraX.
+                if (ball.x < cameraX - 50) {
+                    endGame("LEFT BEHIND");
+                    return;
+                }
+            }
+            
+            // Cleanup lines far behind
+            if (lines.length > 50) {
+                lines = lines.filter(l => l.x2 > cameraX - 500);
+            }
+        }
+
+        function checkCollisions() {
+            let allLines = [...lines];
+            if (currentLine) {
+                // Determine current line world coords
+                // currentLine stores WORLD coords now
+                allLines.push(currentLine);
+            }
+
+            for (let line of allLines) {
+                const dx = line.x2 - line.x1;
+                const dy = line.y2 - line.y1;
+                const lenSq = dx*dx + dy*dy;
+                if (lenSq === 0) continue;
+
+                let t = ((ball.x - line.x1) * dx + (ball.y - line.y1) * dy) / lenSq;
+                t = Math.max(0, Math.min(1, t)); 
+
+                const cx = line.x1 + t * dx;
+                const cy = line.y1 + t * dy;
+
+                const distSq = (ball.x - cx)**2 + (ball.y - cy)**2;
+                const minDist = ball.r + 6;
+
+                if (distSq < minDist * minDist) {
+                    const dist = Math.sqrt(distSq);
+                    let nx = (ball.x - cx) / dist;
+                    let ny = (ball.y - cy) / dist;
+                    if (dist === 0) { nx = 0; ny = -1; }
+
+                    const overlap = minDist - dist;
+                    ball.x += nx * overlap;
+                    ball.y += ny * overlap;
+
+                    const vDotN = ball.vx * nx + ball.vy * ny;
+                    if (vDotN < 0) {
+                        const j = -(1 + BOUNCE_DAMPING) * vDotN;
+                        ball.vx += j * nx;
+                        ball.vy += j * ny;
+                        
+                        // Push forward slightly if hitting a ramp
+                        if (nx > 0) ball.vx += 0.5;
+                    }
+                }
+            }
+        }
+
+        function endGame(reason) {
+            ball.active = false;
+            setGameState('GAMEOVER');
+            uiDesc.innerHTML = `<span class='danger'>${reason}</span><br>Score: <span class='highlight'>${Math.floor(score)}m</span><br>Give <span class='highlight'>THUMBS UP</span>`;
+        }
+
+        // --- INPUT HANDLER ---
+        function handleInput(landmarks) {
+            // Raw screen coords (0-1)
+            // Mirror X
+            const rawIx = (1 - landmarks[8].x);
+            const rawIy = landmarks[8].y;
+            const rawTx = (1 - landmarks[4].x);
+            const rawTy = landmarks[4].y;
+
+            // Pixel Screen Coords
+            const ix = rawIx * width;
+            const iy = rawIy * height;
+            const tx = rawTx * width;
+            const ty = rawTy * height;
+
+            // Gestures
+            const pinchDist = Math.hypot(ix - tx, iy - ty);
+            const pinchingNow = pinchDist < 60;
+
+            const thumbUp = landmarks[4].y < landmarks[3].y && landmarks[4].y < landmarks[8].y;
+            const fingersCurled = landmarks[8].y > landmarks[6].y && landmarks[12].y > landmarks[10].y;
+
+            // State Logic
+            skeletonColor = '#ff0055'; // Default Red
+
+            if (gameState === 'TUTORIAL_DRAW') {
+                const elapsed = Date.now() - tutorialStartTime;
+                tProgress.style.width = Math.min(100, (elapsed/10000)*100) + '%';
+                
+                if (pinchingNow) {
+                    skeletonColor = '#00f3ff';
+                    // Allow free drawing in tutorial (no camera shift)
+                    handleDrawing(true, ix, iy, false); 
+                } else {
+                    handleDrawing(false, 0, 0, false);
+                }
+
+                if (elapsed > 10000) setGameState('TUTORIAL_RESET');
+
+            } else if (gameState === 'TUTORIAL_RESET' || gameState === 'MENU' || gameState === 'GAMEOVER') {
+                if (thumbUp && fingersCurled) {
+                    skeletonColor = '#00ff9d';
+                    gestureTimer++;
+                    tProgress.style.width = (gestureTimer * 3) + '%';
+                    if (gestureTimer > 35) {
+                        if (gameState !== 'MENU') localStorage.setItem('neonRoller_InfRun_v1', 'true');
+                        setGameState('PLAYING');
+                    }
+                } else {
+                    gestureTimer = 0;
+                    tProgress.style.width = '0%';
+                }
+
+            } else if (gameState === 'PLAYING') {
+                skeletonColor = '#00f3ff';
+                if (pinchingNow) skeletonColor = '#ff00ff';
+                
+                // IMPORTANT: Pass TRUE for worldCoordinates adjustment
+                handleDrawing(pinchingNow, ix, iy, true);
+            }
+            
+            isPinching = pinchingNow;
+        }
+
+        function handleDrawing(active, screenX, screenY, useWorldCoords) {
+            // Calculate World X
+            const worldX = useWorldCoords ? screenX + cameraX : screenX;
+            const worldY = screenY;
+
+            if (active) {
+                if (!isPinching) {
+                    // Start
+                    currentLine = { x1: worldX, y1: worldY, x2: worldX, y2: worldY };
+                } else {
+                    // Drag
+                    currentLine.x2 = worldX;
+                    currentLine.y2 = worldY;
+                    const len = Math.hypot(worldX - currentLine.x1, worldY - currentLine.y1);
+                    if (len > 30) {
+                        lines.push({ x1: currentLine.x1, y1: currentLine.y1, x2: worldX, y2: worldY });
+                        currentLine = { x1: worldX, y1: worldY, x2: worldX, y2: worldY };
+                    }
+                }
+            } else {
+                currentLine = null;
+            }
+        }
+
+        // --- DRAWING ---
+        function drawScene(cameraImage, landmarks) {
+            // 1. Draw Video (Static Background)
+            ctx.save();
+            ctx.translate(width, 0);
+            ctx.scale(-1, 1);
+            ctx.drawImage(cameraImage, 0, 0, width, height);
+            ctx.restore();
+
+            // 2. Overlay
+            ctx.fillStyle = 'rgba(5, 10, 16, 0.85)';
+            ctx.fillRect(0,0, width, height);
+
+            // 3. Game World (Translated by Camera)
+            ctx.save();
+            // Shift everything left by cameraX
+            if (gameState === 'PLAYING' || gameState === 'GAMEOVER') {
+                ctx.translate(-cameraX, 0);
+            }
+
+            // Draw Lines
+            ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = 10;
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = '#00f3ff';
+            ctx.strokeStyle = '#00f3ff';
+
+            lines.forEach(l => {
+                ctx.beginPath(); ctx.moveTo(l.x1, l.y1); ctx.lineTo(l.x2, l.y2); ctx.stroke();
+            });
+
+            if (currentLine) {
+                ctx.shadowColor = '#ff00ff';
+                ctx.strokeStyle = '#ff00ff';
+                ctx.beginPath(); ctx.moveTo(currentLine.x1, currentLine.y1); ctx.lineTo(currentLine.x2, currentLine.y2); ctx.stroke();
+            }
+
+            // Draw Ball
+            if (ball.active || gameState === 'GAMEOVER') {
+                ctx.fillStyle = '#fff';
+                ctx.shadowColor = '#fff';
+                ctx.shadowBlur = 20;
+                ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2); ctx.fill();
+            }
+            
+            ctx.restore(); // Restore to Screen Space
+
+            // 4. Skeleton (Screen Space)
+            if (landmarks) drawSkeleton(landmarks);
+        }
+
+        function drawSkeleton(landmarks) {
+            ctx.save();
+            const toPixel = (lm) => ({ x: (1 - lm.x) * width, y: lm.y * height });
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = skeletonColor;
+            ctx.fillStyle = skeletonColor;
+            
+            const drawConn = (a, b) => {
+                const p1 = toPixel(landmarks[a]);
+                const p2 = toPixel(landmarks[b]);
+                ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+            };
+            
+            [[0,1],[1,2],[2,3],[3,4], [0,5],[5,6],[6,7],[7,8], 
+             [0,9],[9,10],[10,11],[11,12], [0,13],[13,14],[14,15],[15,16], 
+             [0,17],[17,18],[18,19],[19,20], [0,5],[5,9],[9,13],[13,17]].forEach(p => drawConn(p[0], p[1]));
+            
+            ctx.restore();
+        }
+
+        // --- RUN ---
+        function onResults(results) {
+            loading.style.display = 'none';
+            if(gameState === 'LOADING') initSystem();
+
+            let landmarks = null;
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                landmarks = results.multiHandLandmarks[0];
+                handleInput(landmarks);
+            }
+
+            if (gameState === 'PLAYING') updatePhysics();
+            drawScene(results.image, landmarks);
+        }
+
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+        hands.onResults(onResults);
+
+        const camera = new Camera(document.querySelector('.input_video'), {
+            onFrame: async () => { await hands.send({image: document.querySelector('.input_video')}); },
+            width: 1280, height: 720
+        });
+        camera.start();
+    </script>
+</body>
+</html>
